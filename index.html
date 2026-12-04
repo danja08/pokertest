@@ -1492,11 +1492,11 @@ html.wide .table::before { content: ''; position: absolute; left: 50%; top: 50%;
 html.wide #game .panel > * { max-width: calc(var(--u)*640); margin-left: auto; margin-right: auto; }
 /* ставки на широком столе: ближе к своему месту, верхняя не наезжает на банк */
 html.wide .table-wrap:not(.t9) .bet[data-seat="3"] { top: calc(10% + calc(var(--u)*84)); }
-html.wide .table-wrap:not(.t9) .bet[data-seat="2"] { left: 24%; top: 33%; } html.wide .table-wrap:not(.t9) .bet[data-seat="4"] { left: 76%; top: 33%; }
-html.wide .table-wrap:not(.t9) .bet[data-seat="1"] { left: 24%; top: 66%; } html.wide .table-wrap:not(.t9) .bet[data-seat="5"] { left: 76%; top: 66%; }
+html.wide .table-wrap:not(.t9) .bet[data-seat="2"] { left: 20%; top: 33%; } html.wide .table-wrap:not(.t9) .bet[data-seat="4"] { left: 80%; top: 33%; }
+html.wide .table-wrap:not(.t9) .bet[data-seat="1"] { left: 20%; top: 68%; } html.wide .table-wrap:not(.t9) .bet[data-seat="5"] { left: 80%; top: 68%; }
 /* центр стола по горизонтали: карты стола посередине, банк справа от них; моя ставка сбоку от моего места (по высоте стол низкий) */
 html.wide .community { top: 48%; } html.wide .t9 .community { top: 54%; }
-html.wide .pot-box { left: calc(50% + calc(var(--u)*190)); top: 52%; }
+html.wide .pot-box { left: calc(50% + calc(var(--u)*235)); top: 54%; }
 html.wide .bet[data-seat="0"], html.wide .t9 .bet[data-seat="0"] { left: calc(50% - calc(var(--u)*120)); top: calc(100% - calc(var(--u)*56)); }
 /* 9 мест: банк над картами (по центру сверху места нет), верхние места шире по кругу */
 html.wide .t9 .pot-box { left: 50%; top: 35%; }
@@ -4689,7 +4689,7 @@ const E = PokerEngine;
 const {BOT_CHARACTERS, TURN_SECONDS, bestHand} = E;
 const SERVER_URL = 'wss://pokertest-server.onrender.com';              // подставляется при сборке; ?server=wss://... переопределяет
 let BOT_LINK = 'https://t.me/bratishkapoker_bot';      // имя бота присылает сервер в hello (переменная BOT_USERNAME на Render), это запасное
-const APP_VERSION = '1.1.1';                       // должна совпадать с v в меню; build.py кладёт её в version.json
+const APP_VERSION = '1.1.2';                       // должна совпадать с v в меню; build.py кладёт её в version.json
 const tg = (typeof window !== 'undefined' && window.Telegram && window.Telegram.WebApp) || null;
 const SUIT_CLASS = E.SUIT_CLASS;
 const SEAT_COLORS = ['#d64535', '#4a90c8', '#e8821a', '#a89a80', '#4fb060', '#ffe27a'];
@@ -8831,6 +8831,12 @@ function passBuy() {
 
 // ═════ Часть клиента: «Что нового» — список обновлений для игроков (самое новое сверху). Дополнять при каждой версии; у каждой записи сразу и русский, и английский (поле en). ═════
 const CHANGELOG = [
+    {v: '1.1.2', date: '4 декабря', title: 'Стол на широком экране', items: [
+        'Банк больше не закрывает карты стола на компьютере и планшете.'
+    ],
+        en: {date: 'Dec 4', title: 'Table on wide screens', items: [
+            'The pot no longer covers the board cards on computer and tablet.'
+        ]}},
     {v: '1.1.1', date: '1 декабря', title: 'Новые карточки раздач и прозвища', items: [
         'Карточки раздач в новом виде: сукно вашего стола, вы и соперник с картами, общие карты как за столом.',
         'Титулы теперь называются прозвищами. Новое прозвище «Мудрёный» — за все уроки Школы покера.',
