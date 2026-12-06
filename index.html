@@ -4781,7 +4781,7 @@ const E = PokerEngine;
 const {BOT_CHARACTERS, TURN_SECONDS, bestHand} = E;
 const SERVER_URL = 'wss://pokertest-server.onrender.com';              // подставляется при сборке; ?server=wss://... переопределяет
 let BOT_LINK = 'https://t.me/bratishkapoker_bot';      // имя бота присылает сервер в hello (переменная BOT_USERNAME на Render), это запасное
-const APP_VERSION = '1.1.3';                       // должна совпадать с v в меню; build.py кладёт её в version.json
+const APP_VERSION = '1.1.4';                       // должна совпадать с v в меню; build.py кладёт её в version.json
 const tg = (typeof window !== 'undefined' && window.Telegram && window.Telegram.WebApp) || null;
 const SUIT_CLASS = E.SUIT_CLASS;
 const SEAT_COLORS = ['#d64535', '#4a90c8', '#e8821a', '#a89a80', '#4fb060', '#ffe27a'];
@@ -6452,6 +6452,7 @@ function variantOf() { return (S && S.opts && S.opts.variant) || 'holdem'; }
 function facingShove() { return !!(S && S.players.some(p => p.inHand && !p.folded && p.allIn && p.bet >= S.currentBet && p.bet > S.bigBlind)); }
 function sendAct(kind, to) {
     if (!iAmActive() || !net) return;
+    if (!lessonAllows({t: 'act', kind})) return;      // урок после ошибки принимает только верное действие (lesson.js)
     net.send({t: 'act', kind: kind, to: to});
     // сразу прячем кнопки; сервер подтвердит новым состоянием
     if (S) S.turnOpen = false;
@@ -7142,6 +7143,7 @@ function onDuelMsg(m) {
 // ═════ Часть клиента: одиночная игра, выход, конец игры, отрисовка. Склеивается в сборке после предыдущих по порядку (см. build.py), общая область видимости с остальными файлами. ═════
 // ───────── сеть: одиночная игра на встроенном движке ─────────
 function startSolo(lesson) {      // lesson: учебная раздача (client/lesson.js) — свои карты и общие заданы, вход не берётся
+    if (net && net.solo && net.close) { try { net.close(); } catch (e) {} net = null; }      // прежний стол на устройстве гасим: иначе после перезапуска урока два стола по очереди перезаписывают S и урок «теряется»
     menuMsg(''); settleStale();
     if (!lesson && !wallet.srv && !ensureBuyIn()) return;      // с серверным кошельком игра с ботами на телефоне это тренировка: вход не нужен
     readNick();
@@ -7166,6 +7168,7 @@ function startSolo(lesson) {      // lesson: учебная раздача (clie
     table.configure('me', {mode: queryParam('hu') === '1' ? 'sng' : cfg.mode});
     table.start('me');
     net = {
+        solo: true,
         send(o) {
             if (!table) return;
             if (o.t === 'act') { const r = table.act('me', o.kind, o.to); if (!r.ok) push(); }
@@ -8077,7 +8080,7 @@ const SCEN = {
     l9: {hole: LC('8♥', '8♦'), board: LC('8♣', 'K♠', '3♦', '6♥', '2♠')},
     l10: {hole: LC('9♠', '8♠'), board: LC('7♠', '6♦', '2♠', 'K♣', '3♥'), seat: 'bb', openRaise: true, expect: 'call'}
 };
-var lessonKind = 'basic', lessonSc = null, lessonT0 = null, lessonOkT = 0;
+var lessonTries = 0, lessonKind = 'basic', lessonSc = null, lessonT0 = null, lessonOkT = 0;
 let lessonOn = false, lessonGid = null, lessonKey = '', lessonEnd = null, lessonFoldT = 0;
 function newbieHands() { return prog && prog.st ? prog.st.hands | 0 : 0; }
 function isNewbie() { return store('poker_onb') !== 'pro' && newbieHands() < NEWBIE_HANDS; }
@@ -8102,7 +8105,8 @@ function onboardingPick(a) {
 }
 
 // ── учебная раздача и сценарии уроков ──
-function startLesson(kind) {
+function startLesson(kind, retry) {
+    lessonTries = retry ? lessonTries : 0;
     lessonKind = SCEN[kind] ? kind : 'basic'; lessonSc = SCEN[lessonKind] || null; lessonT0 = null; clearTimeout(lessonFoldT); lessonFoldT = 0; clearTimeout(lessonOkT); lessonOkT = 0;
     lessonOn = true; lessonGid = null; lessonKey = ''; clearTimeout(lessonEnd); lessonEnd = null;
     tourOffered = true;      // старый тур с кнопками здесь не нужен: всё объясняет подсказка
@@ -8117,14 +8121,19 @@ function lessonFxScen(me) {
     if (sc.expect && lessonT0 && !lessonT0.judged && !lessonEnd && (me.folded || S.phase !== 'preflop' || !myTurn)) {
         lessonT0.judged = true;
         const spent = lessonT0.chips - me.chips, act = me.folded ? 'fold' : spent > lessonT0.toCall ? 'raise' : 'call';
-        if (act !== sc.expect) { lessonKey = 'bad'; lessonCoach2('bad'); lessonFoldT = setTimeout(() => { lessonFoldT = 0; if (lessonOn) startLesson(lessonKind); }, 4200); return; }
+        if (act !== sc.expect) { lessonTries++; lessonKey = 'bad'; lessonCoach2('bad'); lessonFoldT = setTimeout(() => { lessonFoldT = 0; if (lessonOn) startLesson(lessonKind, true); }, 4200); return; }
         if (sc.expect === 'fold') { lessonKey = 'ok'; lessonCoach2('ok'); lessonEnd = setTimeout(finishScenario, 3600); return; }
     }
-    if (me.folded && !sc.expect) { lessonKey = 'fold'; lessonCoach2('fold'); lessonFoldT = setTimeout(() => { lessonFoldT = 0; if (lessonOn) startLesson(lessonKind); }, 3200); return; }
+    if (me.folded && !sc.expect) { lessonKey = 'fold'; lessonCoach2('fold'); lessonFoldT = setTimeout(() => { lessonFoldT = 0; if (lessonOn) startLesson(lessonKind, true); }, 3200); return; }
     if (S.handOver || S.phase === 'showdown' || S.hand > 1) { if (!lessonEnd) { lessonCoach2('end'); lessonKey = 'end'; lessonEnd = setTimeout(finishScenario, 3600); } return; }
     if (lessonEnd) return;
     if (S.phase === 'preflop') say(myTurn ? (lessonT0 && sc.expect ? 'pre' : 'pre') : 'w');
     else if (myTurn) say(S.phase);
+}
+// после ошибки в уроке с заданным решением (expect) на повторе другие действия не принимаются: стол подсказывает верное и не даёт снова ошибиться
+function lessonAllows(o) {
+    if (!lessonOn || !lessonSc || !lessonSc.expect || lessonTries < 1 || !S || S.phase !== 'preflop' || o.t !== 'act' || o.kind === lessonSc.expect) return true;
+    const c = $('coach'); if (c) { c._k = ''; } lessonKey = ''; lessonCoach2('pre'); haptic('light'); return false;
 }
 // теперь сценарий этого урока пройден: зачёт урока, награда и выбор «дальше»
 function finishScenario() {
@@ -9098,6 +9107,14 @@ function renderHood() {
 
 // ═════ Часть клиента: «Что нового» — список обновлений для игроков (самое новое сверху). Дополнять при каждой версии; у каждой записи сразу и русский, и английский (поле en). ═════
 const CHANGELOG = [
+    {v: '1.1.4', date: '7 декабря', title: 'Школа: правки', items: [
+        'Школа покера: если сделать не тот ход в учебной раздаче, урок больше не ломается, а подсказывает верный ход.',
+        'Исправление ошибок: режим недели меняется строго по Москве, у всех одновременно.'
+    ],
+        en: {date: 'Dec 7', title: 'School fixes', items: [
+            'Poker School: a wrong move in a practice hand no longer breaks the lesson, it now points you to the right move.',
+            'Bug fixes: the mode of the week switches strictly on Moscow time, for everyone at once.'
+        ]}},
     {v: '1.1.3', date: '6 декабря', title: 'Районы и новые режимы', items: [
         'Районы: создайте свой район и позовите друзей по ссылке. Очки за раздачи копятся в общую шкалу, в конце недели все получают фишки. Есть рейтинг районов.',
         'Три новых режима недели: Роял-холдем (колода от десятки до туза), Бомб-пот (анте у всех и сразу флоп) и Турбо (ход 10 секунд, блайнды растут).',
@@ -9163,20 +9180,6 @@ const CHANGELOG = [
             'Poker school: 10 short lessons with questions and +100 chips each. Newcomers get a practice hand with hints and +500 for the first win.',
             'A dealer at the table: a hand deals the cards from the deck and points at whose turn it is.',
             'Interface improvements: bets at 6- and 9-seat tables are neater and closer to their players, "Hide my stats" is now in the profile.'
-        ]}},
-    {v: '0.99.9', date: '24 ноября', title: 'Порядок за столом на 9', items: [
-        'Стол на 9 мест: ставки стоят у своих игроков и не прячутся под банк, полоска хода под головой не закрывает ник.',
-        'Исправление ошибок: блайнды идут по кругу без повторов, когда кто-то вылетает; честнее делится банк с ва-банками и возвратом лишней ставки.'
-    ],
-        en: {date: 'Nov 24', title: 'Tidier 9-seat table', items: [
-            '9-seat table: bets stay next to their players and no longer hide under the pot; the turn bar sits under the head and does not cover the name.',
-            'Bug fixes: blinds go around without repeats when someone busts; pots with all-ins and returned extra bets are split more fairly.'
-        ]}},
-    {v: '0.99.8', date: '24 ноября', title: 'Режим недели для всех', items: [
-        'Режим недели открыт всем: выбирайте вход от 500 до 250 000 фишек, играйте с друзьями за одним столом на 6 мест.'
-    ],
-        en: {date: 'Nov 24', title: 'Mode of the week for everyone', items: [
-            'The mode of the week is open to everyone: pick an entry from 500 to 250 000 chips and play with friends at one 6-seat table.'
         ]}},
 ];
 // красная точка на кнопке «Настройки», пока не заглянули в «Что нового» после обновления (новичку не показываем)
@@ -9519,10 +9522,11 @@ function bannerTap() {
 }
 setInterval(() => { const l = $('m2Left'); if (l && $('menu') && $('menu').style.display !== 'none') { const ms = bannerLeftMs(); l.textContent = fmtHMS(ms); if (ms < 1200) setTimeout(renderHome, 1300); } }, 1000);
 // ───────── режим недели (карточка на месте дуэли): дуэль, «Всё или ничего», шорт-дек, омаха, джокеры по кругу, смена в понедельник (variants.js) ─────────
-function weekMode() { return PokerVariants.weekMode(dayKey()); }
+function mskDay() { return new Date(Date.now() + 3 * 3600 * 1000).toISOString().slice(0, 10); }      // режим недели меняется по Москве, как на сервере (иначе у игрока в другом поясе карточка и сервер расходятся)
+function weekMode() { return PokerVariants.weekMode(mskDay()); }
 function weekCardHtml() {
     const m = weekMode();
-    if (m === 'duel') return `<span class="m2-ti">${esc(t('wk.duel'))}</span><span class="m2-tag wk">${esc(t('wk.tag'))}</span><i class="m2-pic s-mcards-boss"></i><span class="m2-bt">${esc(t('wk.duelSub'))}<big>${esc(t('wk.left', {n: PokerVariants.weekEndsIn(dayKey())}))}</big></span>`;
+    if (m === 'duel') return `<span class="m2-ti">${esc(t('wk.duel'))}</span><span class="m2-tag wk">${esc(t('wk.tag'))}</span><i class="m2-pic s-mcards-boss"></i><span class="m2-bt">${esc(t('wk.duelSub'))}<big>${esc(t('wk.left', {n: PokerVariants.weekEndsIn(mskDay())}))}</big></span>`;
     const left = PokerVariants.weekEndsIn(dayKey()), i = wallet.balance >= E.STAKES[0].buyIn ? 0 : -1;
     return `<span class="m2-ti">${esc(t('v.' + m))}</span><span class="m2-tag wk">${esc(t('wk.tag'))}</span><i class="m2-pic s-mcards-table"></i><span class="m2-bt">${esc(t('v.' + m + 'D'))}<big>${esc(i < 0 ? t('wk.noChips') : t('wk.left', {n: left}))}</big></span>`;
 }
