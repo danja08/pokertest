@@ -2583,6 +2583,7 @@ function deckInt(n) { return Math.random !== NATIVE_RANDOM ? Math.floor(Math.ran
 // Корень виден игрокам сразу (snapshot.fair), после раздачи в историю уходят только вскрытые карты с солями, остальные позиции — одни листья (закрытые карты не раскрываются).
 // В клиенте (тренировка с ботами) хэша нет: нет синхронного sha256 и нечего доказывать.
 const NODE_CRYPTO = (typeof module === 'object' && module.exports && typeof require === 'function') ? require('crypto') : null;
+const CM_JUNK = [['7', '2'], ['3', '2'], ['8', '3'], ['9', '2'], ['4', '2']];      // слабые руки для реплики «победа с мусором»
 const cardKey = c => String(c.rank) + String(c.suit);
 function fairCommit(deck) {
     if (!NODE_CRYPTO) return null;
@@ -2842,6 +2843,13 @@ function createTable(opts) {
         return id;
     }
     function nm(p) { return '{p' + p.idx + '}'; }
+    // комментатор (8 декабря): живая реплика в журнале раздачи. В лог идёт код «~ключ.вариант|аргументы», текст по языку собирает клиент (cm.* в i18n.js).
+    // Вариант выбирается от номера раздачи и места, без случайных чисел: розыгрыш карт и поведение ботов не меняются.
+    const CM_N = {allin: 4, raise: 4, muck: 3, badbeat: 4, trash: 3, bigpot: 3};
+    function cm(key, a, b) {
+        const v = (game.hand + (a ? a.idx : 0) * 3 + key.length) % CM_N[key] + 1;
+        log('~' + key + '.' + v + '|' + (typeof a === 'object' ? nm(a) : a) + (b === undefined ? '' : '|' + (typeof b === 'object' ? nm(b) : b)), 'cm');
+    }
     function log(text, cls, to) {
         logs.push({id: ++logSeq, text: text, cls: cls || '', to: to == null ? null : to});
         if (logs.length > 300) logs.shift();
@@ -3817,6 +3825,10 @@ function createTable(opts) {
                 else if (wasBet) log(`${nm(p)} ставка ${p.bet} (${(p.bet / game.bigBlind).toFixed(1)} BB) → стек ${p.chips}`);
                 else log(`${nm(p)} рейз до ${p.bet} (${(p.bet / game.bigBlind).toFixed(1)} BB) → стек ${p.chips}`);
                 sound('raise');
+                if (game.cmHand !== game.hand) {      // одна реплика на раздачу: ва-банк или крупная ставка
+                    if (p.allIn) { game.cmHand = game.hand; cm('allin', p, p.bet); }
+                    else if (p.bet >= 10 * game.bigBlind) { game.cmHand = game.hand; cm('raise', p, p.bet); }
+                }
                 if (p.allIn) botTalk(p, 'shove');
                 moveToNextPlayer();
                 return;
@@ -4166,6 +4178,7 @@ function createTable(opts) {
         w.won = take;
         w.isWinner = true;
         log(`🏆 ${nm(w)} выигрывает по фолду — банк ${game.pot}`, 'result');
+        if (game.pot - back >= 12 * game.bigBlind) cm('muck', w, take);
         if (rake > 0) { game.rake = rake; log(`🏦 Рейк стола: ${rake}`); onEco('rake', rake); }
         ev('payout', {seat: w.idx, amt: take});
         game.handOver = true; game.uncontested = w.idx;
@@ -4238,6 +4251,14 @@ function createTable(opts) {
         });
         const firstContested = res.pots.find(x => x.elig.length > 1);
         game.winningCards = firstContested ? firstContested.hand.cards : null;
+        {   // комментатор: самый заметный момент вскрытия (бэдбит, победа с мусором или крупный банк), не больше одной реплики
+            const bb = game.bigBlind, winner = game.players.find(p => p.isWinner), losers = contenders().filter(p => !p.isWinner);
+            const beat = winner && losers.find(p => res.handOf[p.idx] && res.handOf[p.idx].rank >= 4 && p.invested >= 15 * bb);
+            const h = winner && winner.hand.length === 2 ? winner.hand : null;
+            const junk = h && h[0].suit !== h[1].suit && CM_JUNK.some(j => (h[0].rank === j[0] && h[1].rank === j[1]) || (h[0].rank === j[1] && h[1].rank === j[0])) && (winner.won - winner.invested) >= 3 * bb;
+            const pot = game.players.reduce((a, p) => a + p.invested, 0);
+            if (beat) cm('badbeat', beat, winner); else if (junk) cm('trash', winner); else if (winner && pot >= 40 * bb) cm('bigpot', winner, pot);
+        }
         game.equity = null;
 
         sound('win');
@@ -4809,7 +4830,7 @@ const E = PokerEngine;
 const {BOT_CHARACTERS, TURN_SECONDS, bestHand} = E;
 const SERVER_URL = 'wss://pokertest-server.onrender.com';              // подставляется при сборке; ?server=wss://... переопределяет
 let BOT_LINK = 'https://t.me/bratishkapoker_bot';      // имя бота присылает сервер в hello (переменная BOT_USERNAME на Render), это запасное
-const APP_VERSION = '1.1.6';                       // должна совпадать с v в меню; build.py кладёт её в version.json
+const APP_VERSION = '1.1.7';                       // должна совпадать с v в меню; build.py кладёт её в version.json
 const tg = (typeof window !== 'undefined' && window.Telegram && window.Telegram.WebApp) || null;
 const SUIT_CLASS = E.SUIT_CLASS;
 const SEAT_COLORS = ['#d64535', '#4a90c8', '#e8821a', '#a89a80', '#4fb060', '#ffe27a'];
@@ -5076,7 +5097,7 @@ if (typeof document !== 'undefined') { pinApp(); document.addEventListener('DOMC
 // Язык: выбор в настройках запоминается (poker_lang); если не выбирали, берём язык Telegram (русскоязычные коды: ru, be, kk, uk), иначе английский; без Telegram русский.
 const I18N = {
     ru: {
-        'lang.name': 'Русский', 'set.lang': 'Язык', 'news.new': 'новое', 'h.back': 'возврат {n}', 'fair.lb': 'Колода {h}', 'share.won': '🏆 Выиграл партию в БРАТАНЧИК ПОКЕР! ', 'share.played': '♠ Сыграл партию в БРАТАНЧИК ПОКЕР. ', 'share.place': 'Место {n}. ', 'share.cta': 'Заходи, сыграем!', 'share.title': 'Покер', 'share.copy': 'Скопируйте ссылку: ', 'share.ref': 'Заходи и получи 500 бонусных фишек!\nБратанчик Покер - Твой братанчик уже играет!', 'share.table': '♠ Играем в покер! Код стола: {c}', 'mini.close': 'Закрыть', 'mini.sent': 'Заявка отправлена', 'mini.accept': 'ПРИНЯТЬ ЗАЯВКУ', 'mini.add': 'В ДРУЗЬЯ', 'mini.player': 'Игрок', 'mini.lvl': 'Ур. {n}', 'mini.on': 'в сети', 'mini.hands': 'раздач', 'mini.win': 'побед', 'mini.pot': 'лучший банк', 'mini.more': 'Подробнее ›', 'bot.is': 'Бот', 'bot.note': 'Играет за столом вместо живого игрока',
+        'lang.name': 'Русский', 'set.lang': 'Язык', 'news.new': 'новое', 'h.back': 'возврат {n}', 'fair.lb': 'Колода {h}', 'cm.allin.1': '{a} идёт ва-банк на {b}. Стол притих.', 'cm.allin.2': '{a} двигает в центр весь стек, {b}. Теперь всё решат карты.', 'cm.allin.3': 'Ва-банк от {a}: {b}. Отступать уже некуда.', 'cm.allin.4': '{a} ставит всё, {b}. Кому-то сейчас придётся крепко подумать.', 'cm.raise.1': '{a} поднимает до {b}. Похоже, карты хорошие.', 'cm.raise.2': 'Крупная ставка от {a}: {b}. Либо карты, либо нервы.', 'cm.raise.3': '{a} не скромничает: {b}.', 'cm.raise.4': '{a} давит ставкой в {b}.', 'cm.muck.1': 'Все спасовали, {a} забирает {b}. Что было на руках, так и останется тайной.', 'cm.muck.2': '{a} берёт {b} без вскрытия. Карты так и остались закрытыми.', 'cm.muck.3': 'Ставку {a} никто не принял, банк {b} достаётся без борьбы.', 'cm.badbeat.1': 'У {a} была сильная рука, но у {b} нашлась сильнее. Бывает, только легче от этого не становится.', 'cm.badbeat.2': 'Сильная рука у {a} и всё равно проигрыш {b}. Покер умеет быть злым.', 'cm.badbeat.3': 'Рука у {a} была хоть куда, но у {b} карты оказались лучше.', 'cm.badbeat.4': 'Обидный момент для {a}: у {b} оказалось больше.', 'cm.trash.1': 'Банк забирает {a} с самой слабой рукой. Повторять не стоит, но сегодня сошло.', 'cm.trash.2': 'Рука так себе, а банк у {a}. Сегодня везёт.', 'cm.trash.3': 'С такими картами обычно сбрасывают, а {a} остался в игре и забрал банк.', 'cm.bigpot.1': 'Банк вырос до {b}. Вот это раздача.', 'cm.bigpot.2': '{a} забирает большой банк, {b}.', 'cm.bigpot.3': 'Крупный банк, {b}, достаётся {a}.', 'share.won': '🏆 Выиграл партию в БРАТАНЧИК ПОКЕР! ', 'share.played': '♠ Сыграл партию в БРАТАНЧИК ПОКЕР. ', 'share.place': 'Место {n}. ', 'share.cta': 'Заходи, сыграем!', 'share.title': 'Покер', 'share.copy': 'Скопируйте ссылку: ', 'share.ref': 'Заходи и получи 500 бонусных фишек!\nБратанчик Покер - Твой братанчик уже играет!', 'share.table': '♠ Играем в покер! Код стола: {c}', 'mini.close': 'Закрыть', 'mini.sent': 'Заявка отправлена', 'mini.accept': 'ПРИНЯТЬ ЗАЯВКУ', 'mini.add': 'В ДРУЗЬЯ', 'mini.player': 'Игрок', 'mini.lvl': 'Ур. {n}', 'mini.on': 'в сети', 'mini.hands': 'раздач', 'mini.win': 'побед', 'mini.pot': 'лучший банк', 'mini.more': 'Подробнее ›', 'bot.is': 'Бот', 'bot.note': 'Играет за столом вместо живого игрока',
         'err.no_room': 'Стол не найден. Проверьте код.', 'err.started': 'За этим столом игра уже идёт.', 'err.full': 'Стол заполнен (6 мест).',
         'err.auth': 'Не удалось войти через Telegram.', 'err.busy': 'Сервер занят, попробуйте позже.', 'err.room_closed': 'Стол закрыт.',
         'err.replaced': 'Игра открыта в другом окне.', 'err.rate': 'Слишком много нажатий.', 'err.not_host': 'Это может только хозяин стола.', 'err.need_players': 'Без ботов нужно минимум 2 игрока.',
@@ -5143,7 +5164,7 @@ const I18N = {
         'adm.tab.ov': 'Обзор', 'adm.tab.fn': 'Функции', 'adm.tab.pl': 'Игроки', 'adm.tab.bc': 'Рассылка', 'adm.tab.lg': 'Журнал', 'adm.loading': 'Загружаем…', 'adm.now': 'СЕЙЧАС', 'adm.today': 'СЕГОДНЯ', 'adm.rich': 'САМЫЕ БОГАТЫЕ', 'adm.bugs': 'ОШИБКИ ОТ ИГРОКОВ', 'adm.nobugs': 'Новых нет', 'adm.server': 'СЕРВЕР', 'adm.min': ' мин', 'adm.hr': ' ч', 'adm.day': ' д', 'adm.k.online': 'Онлайн', 'adm.k.tables': 'Столов', 'adm.k.seated': 'Людей за столами', 'adm.k.players': 'Игроков всего', 'adm.k.circ': 'Фишек в обороте', 'adm.k.users': 'Заходили', 'adm.k.hands': 'Раздач', 'adm.k.games': 'Партий', 'adm.k.sink': 'Ушло (рейк, сборы, магазин)', 'adm.k.granted': 'Выдано системой', 'adm.k.ver': 'Версия', 'adm.k.up': 'Работает', 'adm.k.mem': 'Память', 'adm.k.store': 'Хранилище', 'adm.k.bot': 'Бот подключён', 'adm.chart': 'Онлайн за {from}, максимум {n}', 'adm.lv': 'ур. {n}', 'adm.events': 'СОБЫТИЯ', 'adm.ev.xp2': '×2 опыт на 2 ч', 'adm.ev.xp24': '×2 опыт на 24 ч', 'adm.ev.table24': 'Старт стола бесплатно 24 ч', 'adm.ev.off': 'Выключить события', 'adm.ev.xp': 'Опыт', 'adm.ev.table': 'Старт стола бесплатно', 'adm.promoOn': 'Идёт: {name} {x}, осталось {t}', 'adm.online': 'онлайн', 'adm.p.find': 'Имя, номер или id игрока', 'adm.p.go': 'Найти', 'adm.p.none': 'Никого не нашли', 'adm.p.chips': 'Фишки', 'adm.p.peak': 'Рекорд фишек', 'adm.p.cr': 'Кристаллы', 'adm.p.level': 'Уровень', 'adm.p.hands': 'Раздач / побед', 'adm.p.pass': 'Лента сезона', 'adm.p.seen': 'Был в сети', 'adm.p.amtChips': 'Фишек', 'adm.p.amtCr': 'Кристаллов', 'adm.p.confirm': '{what} {d} игроку {name}?', 'adm.p.ok': 'Да', 'adm.p.ban': 'Заблокировать', 'adm.p.unban': 'Разблокировать', 'adm.p.banned': 'Заблокирован: {why}', 'adm.p.banQ': 'Заблокировать игрока {name}? Он сразу вылетит и не сможет зайти.', 'adm.seg.all': 'Всем', 'adm.seg.active7': 'Активным за 7 дней', 'err.no_player': 'Игрок не найден.', 'err.acc_banned': 'Доступ закрыт.',
     },
     en: {
-        'lang.name': 'English', 'set.lang': 'Language', 'news.new': 'new', 'h.back': 'refund {n}', 'fair.lb': 'Deck {h}', 'share.won': '🏆 Won a game of BROTHERHOOD OF POKER! ', 'share.played': '♠ Played a game of BROTHERHOOD OF POKER. ', 'share.place': 'Place {n}. ', 'share.cta': "Come on in, let's play!", 'share.title': 'Poker', 'share.copy': 'Copy the link: ', 'share.ref': 'Join and get 500 bonus chips!\nBrotherhood of Poker - your buddy is already playing!', 'share.table': "♠ Let's play poker! Table code: {c}", 'mini.close': 'Close', 'mini.sent': 'Request sent', 'mini.accept': 'ACCEPT REQUEST', 'mini.add': 'ADD FRIEND', 'mini.player': 'Player', 'mini.lvl': 'Lv {n}', 'mini.on': 'online', 'mini.hands': 'hands', 'mini.win': 'wins', 'mini.pot': 'best pot', 'mini.more': 'More ›', 'bot.is': 'Bot', 'bot.note': 'Plays at the table instead of a live player',
+        'lang.name': 'English', 'set.lang': 'Language', 'news.new': 'new', 'h.back': 'refund {n}', 'fair.lb': 'Deck {h}', 'cm.allin.1': '{a} goes all in for {b}. The table goes quiet.', 'cm.allin.2': '{a} pushes the whole stack, {b}. Now the cards decide.', 'cm.allin.3': 'All in from {a}: {b}. No backing out now.', 'cm.allin.4': '{a} puts it all in, {b}. Somebody has some thinking to do.', 'cm.raise.1': '{a} raises to {b}. Looks like there is something to show.', 'cm.raise.2': 'Big bet from {a}: {b}. Either cards or nerve.', 'cm.raise.3': '{a} is not shy: {b}.', 'cm.raise.4': '{a} leans on the pot with {b}.', 'cm.muck.1': 'Everyone folded and {a} takes {b}. What they held stays a secret.', 'cm.muck.2': '{a} takes {b} without a showdown. The cards were never shown.', 'cm.muck.3': 'Nobody called {a}, so {b} goes their way.', 'cm.badbeat.1': '{a} was ahead, but {b} turned it around. It happens, it just does not feel better.', 'cm.badbeat.2': '{a} had a monster and still lost to {b}. Poker can be cruel.', 'cm.badbeat.3': '{a} trusted that hand, and {b} had more.', 'cm.badbeat.4': 'Ouch for {a}: {b} had the better hand.', 'cm.trash.1': '{a} won with the weakest of hands. Not something to repeat, but it worked today.', 'cm.trash.2': 'Not much of a hand, yet the pot is {a}\'s. The cards are on their side today.', 'cm.trash.3': 'Most people fold those cards. {a} did not, and won.', 'cm.bigpot.1': 'The pot grew to {b}. What a hand.', 'cm.bigpot.2': '{a} takes a big pot, {b}.', 'cm.bigpot.3': 'A big pot, {b}, goes to {a}.', 'share.won': '🏆 Won a game of BROTHERHOOD OF POKER! ', 'share.played': '♠ Played a game of BROTHERHOOD OF POKER. ', 'share.place': 'Place {n}. ', 'share.cta': "Come on in, let's play!", 'share.title': 'Poker', 'share.copy': 'Copy the link: ', 'share.ref': 'Join and get 500 bonus chips!\nBrotherhood of Poker - your buddy is already playing!', 'share.table': "♠ Let's play poker! Table code: {c}", 'mini.close': 'Close', 'mini.sent': 'Request sent', 'mini.accept': 'ACCEPT REQUEST', 'mini.add': 'ADD FRIEND', 'mini.player': 'Player', 'mini.lvl': 'Lv {n}', 'mini.on': 'online', 'mini.hands': 'hands', 'mini.win': 'wins', 'mini.pot': 'best pot', 'mini.more': 'More ›', 'bot.is': 'Bot', 'bot.note': 'Plays at the table instead of a live player',
         'err.no_room': 'Table not found. Check the code.', 'err.started': 'A game is already running at this table.', 'err.full': 'The table is full (6 seats).',
         'err.auth': 'Could not sign in through Telegram.', 'err.busy': 'The server is busy, try again later.', 'err.room_closed': 'The table is closed.',
         'err.replaced': 'The game is open in another window.', 'err.rate': 'Too many taps.', 'err.not_host': 'Only the table host can do this.', 'err.need_players': 'Without bots you need at least 2 players.',
@@ -6200,7 +6221,13 @@ function nameToken(i) {
     if (i === S.me) return 'Вы';
     return (p.flag ? p.flag + ' ' : '') + esc(p.name);
 }
-function fmtLog(text) { return text.replace(/\{p(\d)\}/g, (m, i) => nameToken(+i)); }
+// реплики комментатора приходят кодом «~ключ.вариант|аргумент|аргумент»: имя (место) или число; имя пишем ником, без «Вы», чтобы сходились глаголы
+function cmArg(x) { const m = /^\{p(\d)\}$/.exec(x || ''); if (m) { const p = S && S.players[+m[1]]; return p ? (p.flag ? p.flag + ' ' : '') + esc(p.name) : '?'; } return fmtN(+x || 0); }
+function fmtLog(text) {
+    const c = /^~(\w+)\.(\d+)((?:\|[^|]*)*)$/.exec(text);
+    if (c) { const a = c[3].split('|').slice(1); return t('cm.' + c[1] + '.' + c[2], {a: cmArg(a[0]), b: cmArg(a[1])}); }
+    return text.replace(/\{p(\d)\}/g, (m, i) => nameToken(+i));
+}
 
 // ───────── сообщить об ошибке ─────────
 const errLog = [];
@@ -9150,11 +9177,11 @@ function renderHood() {
 
 // ═════ Часть клиента: «Что нового» — список обновлений для игроков (самое новое сверху). Дополнять при каждой версии; у каждой записи сразу и русский, и английский (поле en). ═════
 const CHANGELOG = [
-    {v: '1.1.6', date: '8 декабря', title: 'Мелкие правки', items: [
-        'Мелкие улучшения и исправления.'
+    {v: '1.1.7', date: '8 декабря', title: 'Комментатор', items: [
+        'В журнале раздачи появились живые реплики на ва-банк, бэдбит, крупный банк и другие яркие моменты.'
     ],
-        en: {date: 'Dec 8', title: 'Small fixes', items: [
-            'Small improvements and fixes.'
+        en: {date: 'Dec 8', title: 'Commentator', items: [
+            'The hand log now has live remarks on all-ins, bad beats, big pots and other big moments.'
         ]}},
     {v: '1.1.5', date: '8 декабря', title: 'Колесо, ранги, правки', items: [
         'Ранги растут быстрее: ступени стали заметно короче, а очки за выигранный банк зависят от зала: чем крупнее блайнды, тем больше очков (Клуб ×1,5, VIP ×2, Элита ×3, Высшая лига ×4).',
