@@ -1465,6 +1465,8 @@ body[data-off~="wheel"] [data-sys="wheel"], body[data-off~="rated"] [data-sys="r
 .share-btn.on { display: block; }
 .share-btn.story { top: calc(var(--u)*56); }      /* вторая кнопка «В сторис» под «Поделиться» */
 .h-share { display: flex; gap: calc(var(--u)*8); margin: calc(var(--u)*4) 0 calc(var(--u)*8); }
+.h-fair { margin: calc(var(--u)*10) 0 0; font-size: calc(var(--u)*11*var(--tz,1)*var(--fx,1)); opacity: .4; text-align: center; }
+.h-fair span.bad { color: var(--red); }
 
 /* районы (client/hoods.js): окно по высоте содержимого, шапка со щитом, шкала энергии, плотный список */
 #sheetHood { height: auto; max-height: 92%; }
@@ -2576,6 +2578,26 @@ function secureInt(n) {
 }
 function deckInt(n) { return Math.random !== NATIVE_RANDOM ? Math.floor(Math.random() * n) : secureInt(n); }
 
+// ── проверяемая честность (8 декабря) ──
+// Перед раздачей сервер фиксирует колоду: у каждой позиции своя соль, лист = sha256(позиция|карта|соль), корень = sha256(листья подряд).
+// Корень виден игрокам сразу (snapshot.fair), после раздачи в историю уходят только вскрытые карты с солями, остальные позиции — одни листья (закрытые карты не раскрываются).
+// В клиенте (тренировка с ботами) хэша нет: нет синхронного sha256 и нечего доказывать.
+const NODE_CRYPTO = (typeof module === 'object' && module.exports && typeof require === 'function') ? require('crypto') : null;
+const cardKey = c => String(c.rank) + String(c.suit);
+function fairCommit(deck) {
+    if (!NODE_CRYPTO) return null;
+    const sha = x => NODE_CRYPTO.createHash('sha256').update(x).digest('hex');
+    const salts = deck.map(() => NODE_CRYPTO.randomBytes(8).toString('hex'));
+    const leaves = deck.map((c, i) => sha(i + '|' + cardKey(c) + '|' + salts[i]).slice(0, 12));
+    return {root: sha(leaves.join('')), leaves, salts, keys: deck.map(cardKey), pos: new Map(deck.map((c, i) => [c, i]))};
+}
+// запись для истории: открытые карты (объекты колоды) — «ключ|соль», остальные — лист
+function fairReveal(fair, openCards) {
+    if (!fair) return null;
+    const open = new Set();
+    for (const c of openCards) { if (!c) continue; const i = fair.pos.get(c); if (i === undefined) return null; open.add(i); }
+    return {r: fair.root, l: fair.leaves.map((h, i) => (open.has(i) ? fair.keys[i] + '|' + fair.salts[i] : h))};
+}
 function createDeck() {
     const deck = [];
     for (const s of SUITS) for (const r of RANKS) deck.push({suit: s, rank: r});
@@ -3413,6 +3435,7 @@ function createTable(opts) {
         game.handOver = false; game.uncontested = -1; game.lastAggressor = -1; game.skipVotes = []; game.reveal = false; game.equity = null;
         handLogStart = logSeq;
         game.deck = plainV(game.opts.variant) ? createDeck() : VAR.deck(game.opts.variant);
+        game.fair = fairCommit(game.deck);
         game.pot = 0;
         game.currentBet = 0;
         game.minRaise = game.bigBlind;
@@ -3473,6 +3496,7 @@ function createTable(opts) {
         }
         if (lessonHand()) rigLesson();
         if (filmHand()) rigFilm();
+        if (lessonHand() || filmHand()) game.fair = null;      // подстроенная колода (урок, съёмка) не доказывается
         sound('deal');
         ev('deal');
 
@@ -4118,6 +4142,7 @@ function createTable(opts) {
             }),
             lines: logs.filter(l => l.id > handLogStart && l.to == null).map(l => l.text).slice(-90)
         };
+        { const fr = fairReveal(game.fair, game.community.concat(...inHand.map(p => p.hand.filter((c, k) => kind === 'showdown' && !p.folded || p.shown[k])))); if (fr) entry.fair = fr; }
         history.push(entry);
         if (history.length > 40) history.shift();
         ev('hand', {entry: entry});
@@ -4301,6 +4326,7 @@ function createTable(opts) {
             gid: game.gid, waiting: game.waiting, result: game.result, sngN: game.sngN,
             rematch: game.rematch.slice(),
             handOver: game.handOver, uncontested: game.uncontested,
+            fair: game.fair ? game.fair.root : null,
             blindsIn: game.opts.blindEvery > 0 ? game.opts.blindEvery - (game.hand % game.opts.blindEvery) : 0,
             players: game.players.map(p => ({
                 idx: p.idx, empty: p.empty, name: p.name, photo: p.photo, look: p.look || null, flag: p.flag, gift: p.gift || null,
@@ -4783,7 +4809,7 @@ const E = PokerEngine;
 const {BOT_CHARACTERS, TURN_SECONDS, bestHand} = E;
 const SERVER_URL = 'wss://pokertest-server.onrender.com';              // подставляется при сборке; ?server=wss://... переопределяет
 let BOT_LINK = 'https://t.me/bratishkapoker_bot';      // имя бота присылает сервер в hello (переменная BOT_USERNAME на Render), это запасное
-const APP_VERSION = '1.1.5';                       // должна совпадать с v в меню; build.py кладёт её в version.json
+const APP_VERSION = '1.1.6';                       // должна совпадать с v в меню; build.py кладёт её в version.json
 const tg = (typeof window !== 'undefined' && window.Telegram && window.Telegram.WebApp) || null;
 const SUIT_CLASS = E.SUIT_CLASS;
 const SEAT_COLORS = ['#d64535', '#4a90c8', '#e8821a', '#a89a80', '#4fb060', '#ffe27a'];
@@ -5050,7 +5076,7 @@ if (typeof document !== 'undefined') { pinApp(); document.addEventListener('DOMC
 // Язык: выбор в настройках запоминается (poker_lang); если не выбирали, берём язык Telegram (русскоязычные коды: ru, be, kk, uk), иначе английский; без Telegram русский.
 const I18N = {
     ru: {
-        'lang.name': 'Русский', 'set.lang': 'Язык', 'news.new': 'новое', 'h.back': 'возврат {n}', 'share.won': '🏆 Выиграл партию в БРАТАНЧИК ПОКЕР! ', 'share.played': '♠ Сыграл партию в БРАТАНЧИК ПОКЕР. ', 'share.place': 'Место {n}. ', 'share.cta': 'Заходи, сыграем!', 'share.title': 'Покер', 'share.copy': 'Скопируйте ссылку: ', 'share.ref': 'Заходи и получи 500 бонусных фишек!\nБратанчик Покер - Твой братанчик уже играет!', 'share.table': '♠ Играем в покер! Код стола: {c}', 'mini.close': 'Закрыть', 'mini.sent': 'Заявка отправлена', 'mini.accept': 'ПРИНЯТЬ ЗАЯВКУ', 'mini.add': 'В ДРУЗЬЯ', 'mini.player': 'Игрок', 'mini.lvl': 'Ур. {n}', 'mini.on': 'в сети', 'mini.hands': 'раздач', 'mini.win': 'побед', 'mini.pot': 'лучший банк', 'mini.more': 'Подробнее ›', 'bot.is': 'Бот', 'bot.note': 'Играет за столом вместо живого игрока',
+        'lang.name': 'Русский', 'set.lang': 'Язык', 'news.new': 'новое', 'h.back': 'возврат {n}', 'fair.lb': 'Колода {h}', 'share.won': '🏆 Выиграл партию в БРАТАНЧИК ПОКЕР! ', 'share.played': '♠ Сыграл партию в БРАТАНЧИК ПОКЕР. ', 'share.place': 'Место {n}. ', 'share.cta': 'Заходи, сыграем!', 'share.title': 'Покер', 'share.copy': 'Скопируйте ссылку: ', 'share.ref': 'Заходи и получи 500 бонусных фишек!\nБратанчик Покер - Твой братанчик уже играет!', 'share.table': '♠ Играем в покер! Код стола: {c}', 'mini.close': 'Закрыть', 'mini.sent': 'Заявка отправлена', 'mini.accept': 'ПРИНЯТЬ ЗАЯВКУ', 'mini.add': 'В ДРУЗЬЯ', 'mini.player': 'Игрок', 'mini.lvl': 'Ур. {n}', 'mini.on': 'в сети', 'mini.hands': 'раздач', 'mini.win': 'побед', 'mini.pot': 'лучший банк', 'mini.more': 'Подробнее ›', 'bot.is': 'Бот', 'bot.note': 'Играет за столом вместо живого игрока',
         'err.no_room': 'Стол не найден. Проверьте код.', 'err.started': 'За этим столом игра уже идёт.', 'err.full': 'Стол заполнен (6 мест).',
         'err.auth': 'Не удалось войти через Telegram.', 'err.busy': 'Сервер занят, попробуйте позже.', 'err.room_closed': 'Стол закрыт.',
         'err.replaced': 'Игра открыта в другом окне.', 'err.rate': 'Слишком много нажатий.', 'err.not_host': 'Это может только хозяин стола.', 'err.need_players': 'Без ботов нужно минимум 2 игрока.',
@@ -5117,7 +5143,7 @@ const I18N = {
         'adm.tab.ov': 'Обзор', 'adm.tab.fn': 'Функции', 'adm.tab.pl': 'Игроки', 'adm.tab.bc': 'Рассылка', 'adm.tab.lg': 'Журнал', 'adm.loading': 'Загружаем…', 'adm.now': 'СЕЙЧАС', 'adm.today': 'СЕГОДНЯ', 'adm.rich': 'САМЫЕ БОГАТЫЕ', 'adm.bugs': 'ОШИБКИ ОТ ИГРОКОВ', 'adm.nobugs': 'Новых нет', 'adm.server': 'СЕРВЕР', 'adm.min': ' мин', 'adm.hr': ' ч', 'adm.day': ' д', 'adm.k.online': 'Онлайн', 'adm.k.tables': 'Столов', 'adm.k.seated': 'Людей за столами', 'adm.k.players': 'Игроков всего', 'adm.k.circ': 'Фишек в обороте', 'adm.k.users': 'Заходили', 'adm.k.hands': 'Раздач', 'adm.k.games': 'Партий', 'adm.k.sink': 'Ушло (рейк, сборы, магазин)', 'adm.k.granted': 'Выдано системой', 'adm.k.ver': 'Версия', 'adm.k.up': 'Работает', 'adm.k.mem': 'Память', 'adm.k.store': 'Хранилище', 'adm.k.bot': 'Бот подключён', 'adm.chart': 'Онлайн за {from}, максимум {n}', 'adm.lv': 'ур. {n}', 'adm.events': 'СОБЫТИЯ', 'adm.ev.xp2': '×2 опыт на 2 ч', 'adm.ev.xp24': '×2 опыт на 24 ч', 'adm.ev.table24': 'Старт стола бесплатно 24 ч', 'adm.ev.off': 'Выключить события', 'adm.ev.xp': 'Опыт', 'adm.ev.table': 'Старт стола бесплатно', 'adm.promoOn': 'Идёт: {name} {x}, осталось {t}', 'adm.online': 'онлайн', 'adm.p.find': 'Имя, номер или id игрока', 'adm.p.go': 'Найти', 'adm.p.none': 'Никого не нашли', 'adm.p.chips': 'Фишки', 'adm.p.peak': 'Рекорд фишек', 'adm.p.cr': 'Кристаллы', 'adm.p.level': 'Уровень', 'adm.p.hands': 'Раздач / побед', 'adm.p.pass': 'Лента сезона', 'adm.p.seen': 'Был в сети', 'adm.p.amtChips': 'Фишек', 'adm.p.amtCr': 'Кристаллов', 'adm.p.confirm': '{what} {d} игроку {name}?', 'adm.p.ok': 'Да', 'adm.p.ban': 'Заблокировать', 'adm.p.unban': 'Разблокировать', 'adm.p.banned': 'Заблокирован: {why}', 'adm.p.banQ': 'Заблокировать игрока {name}? Он сразу вылетит и не сможет зайти.', 'adm.seg.all': 'Всем', 'adm.seg.active7': 'Активным за 7 дней', 'err.no_player': 'Игрок не найден.', 'err.acc_banned': 'Доступ закрыт.',
     },
     en: {
-        'lang.name': 'English', 'set.lang': 'Language', 'news.new': 'new', 'h.back': 'refund {n}', 'share.won': '🏆 Won a game of BROTHERHOOD OF POKER! ', 'share.played': '♠ Played a game of BROTHERHOOD OF POKER. ', 'share.place': 'Place {n}. ', 'share.cta': "Come on in, let's play!", 'share.title': 'Poker', 'share.copy': 'Copy the link: ', 'share.ref': 'Join and get 500 bonus chips!\nBrotherhood of Poker - your buddy is already playing!', 'share.table': "♠ Let's play poker! Table code: {c}", 'mini.close': 'Close', 'mini.sent': 'Request sent', 'mini.accept': 'ACCEPT REQUEST', 'mini.add': 'ADD FRIEND', 'mini.player': 'Player', 'mini.lvl': 'Lv {n}', 'mini.on': 'online', 'mini.hands': 'hands', 'mini.win': 'wins', 'mini.pot': 'best pot', 'mini.more': 'More ›', 'bot.is': 'Bot', 'bot.note': 'Plays at the table instead of a live player',
+        'lang.name': 'English', 'set.lang': 'Language', 'news.new': 'new', 'h.back': 'refund {n}', 'fair.lb': 'Deck {h}', 'share.won': '🏆 Won a game of BROTHERHOOD OF POKER! ', 'share.played': '♠ Played a game of BROTHERHOOD OF POKER. ', 'share.place': 'Place {n}. ', 'share.cta': "Come on in, let's play!", 'share.title': 'Poker', 'share.copy': 'Copy the link: ', 'share.ref': 'Join and get 500 bonus chips!\nBrotherhood of Poker - your buddy is already playing!', 'share.table': "♠ Let's play poker! Table code: {c}", 'mini.close': 'Close', 'mini.sent': 'Request sent', 'mini.accept': 'ACCEPT REQUEST', 'mini.add': 'ADD FRIEND', 'mini.player': 'Player', 'mini.lvl': 'Lv {n}', 'mini.on': 'online', 'mini.hands': 'hands', 'mini.win': 'wins', 'mini.pot': 'best pot', 'mini.more': 'More ›', 'bot.is': 'Bot', 'bot.note': 'Plays at the table instead of a live player',
         'err.no_room': 'Table not found. Check the code.', 'err.started': 'A game is already running at this table.', 'err.full': 'The table is full (6 seats).',
         'err.auth': 'Could not sign in through Telegram.', 'err.busy': 'The server is busy, try again later.', 'err.room_closed': 'The table is closed.',
         'err.replaced': 'The game is open in another window.', 'err.rate': 'Too many taps.', 'err.not_host': 'Only the table host can do this.', 'err.need_players': 'Without bots you need at least 2 players.',
@@ -6050,7 +6076,7 @@ function curSessId() { return (S && S.gid) || ''; }
 function histAdd(e) {
     if (!e || histView.some(x => x.n === e.n)) return;
     const me = myPlayer();
-    if (me && me.hand && me.hand[0] && me.hand[1]) e.mine = me.hand.slice();     // свои карты запоминаем у себя: сервер их в историю не кладёт
+    if (me && me.hand && me.hand[0] && me.hand[1]) e.mine = me.hand.slice();
     histView.push(e);
     if (histView.length > 40) histView.shift();
     const id = curSessId(); if (!id) return;
@@ -6103,7 +6129,20 @@ function renderHist() {
     }).join('');
     const canSh = e.mine && e.mine[0] && e.players.some(p => p.seat === ss.me) && typeof shareHist === 'function';      // своя раздача: можно отправить карточкой
     const shBtns = canSh ? `<div class="h-share"><button class="btn btn-check" onclick="shareHist(${e.n})">${t('sh2.btn')}</button>${canStory() ? `<button class="btn btn-check" onclick="shareHist(${e.n}, 'story')">${t('sh2.story')}</button>` : ''}</div>` : '';
-    body.innerHTML = `<div role="button" tabindex="0" class="h-back" onclick="histBack()">← к раздачам</div>${shBtns}<div>Банк ${fmtN(e.pot)}</div><div class="h-board">${board}</div>${pls}<div class="help-note">Закрытые карты (сбросили или не показали) не раскрываются.</div><div class="h-lines">${(e.lines || []).map(l => `<div class="log-entry">${fmtLog(l)}</div>`).join('')}</div>`;
+    const fairRow = e.fair && window.crypto && crypto.subtle ? `<div role="button" tabindex="0" class="h-fair" onclick="fairCheck(${e.n})"><span id="fairRes">${t('fair.lb', {h: e.fair.r.slice(0, 8)})}</span></div>` : '';
+    body.innerHTML = `<div role="button" tabindex="0" class="h-back" onclick="histBack()">← к раздачам</div>${shBtns}<div>Банк ${fmtN(e.pot)}</div><div class="h-board">${board}</div>${pls}<div class="help-note">Закрытые карты (сбросили или не показали) не раскрываются.</div><div class="h-lines">${(e.lines || []).map(l => `<div class="log-entry">${fmtLog(l)}</div>`).join('')}</div>${fairRow}`;
+}
+// проверка колоды раздачи: пересчитываем листья и корень, сверяем с корнем, который был виден до раздачи, и смотрим, что общие карты лежат подряд с конца колоды
+async function fairCheck(n) {
+    const ss = histSessions.find(x => x.id === histSess), e = ss && ss.hands.find(x => x.n === n), out = $('fairRes'); if (!e || !e.fair || !out) return;
+    const sha = async x => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(x)))).map(b => b.toString(16).padStart(2, '0')).join('');
+    try {
+        const f = e.fair, leaves = await Promise.all(f.l.map((x, i) => (x.indexOf('|') >= 0 ? sha(i + '|' + x).then(h => h.slice(0, 12)) : x)));
+        const rootOk = (await sha(leaves.join(''))) === f.r;
+        const pos = e.board.map(c => f.l.findIndex(x => x.indexOf(c.rank + c.suit + '|') === 0)), boardOk = pos.every((p, k) => p >= 0 && p === pos[0] - k);
+        const good = rootOk && boardOk;
+        out.textContent = t('fair.lb', {h: f.r.slice(0, 8)}) + (good ? ' ✓' : ' ✗'); out.className = good ? 'ok' : 'bad';
+    } catch (err) { out.textContent = t('fair.lb', {h: e.fair.r.slice(0, 8)}) + ' ✗'; out.className = 'bad'; }
 }
 function histOpenSess(id) { histSess = id; histOpen = null; renderHist(); const b = $('histBody'); if (b && b.parentNode) b.parentNode.scrollTop = 0; }
 function histShow(n) { histOpen = n; renderHist(); const b = $('histBody'); if (b && b.parentNode) b.parentNode.scrollTop = 0; }
@@ -9111,6 +9150,12 @@ function renderHood() {
 
 // ═════ Часть клиента: «Что нового» — список обновлений для игроков (самое новое сверху). Дополнять при каждой версии; у каждой записи сразу и русский, и английский (поле en). ═════
 const CHANGELOG = [
+    {v: '1.1.6', date: '8 декабря', title: 'Мелкие правки', items: [
+        'Мелкие улучшения и исправления.'
+    ],
+        en: {date: 'Dec 8', title: 'Small fixes', items: [
+            'Small improvements and fixes.'
+        ]}},
     {v: '1.1.5', date: '8 декабря', title: 'Колесо, ранги, правки', items: [
         'Ранги растут быстрее: ступени стали заметно короче, а очки за выигранный банк зависят от зала: чем крупнее блайнды, тем больше очков (Клуб ×1,5, VIP ×2, Элита ×3, Высшая лига ×4).',
         'Колесо удачи: на секторах теперь написано то, что вы реально получите (на платных спинах суммы выше). Вращение щёлкает, как настоящее колесо.',
