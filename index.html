@@ -4735,15 +4735,16 @@ return {COMBO_NAMES, ACH, ACH_BY_ID, newStats, normStats, normAch, applyHand, ap
 
 'use strict';
 // ═════ Ранги (30 ноября 2026, решение владельца): Валет I – Туз V вместо Эло. Общий для сервера и клиента (в клиенте globalThis.PokerRank). ═════
-// Очки ранга (rk.p) копятся за выигранные банки: банк в больших блайндах ÷ 10, с людьми ×1, против одних ботов ×0,2;
-// плюс за место в рейтинговом Sit & Go и победу в дуэли. За проигрыш очки не снимаются: вниз давит только остывание.
-// 20 ступеней: 4 карты × 5 делений; на деление нужно Валет 100, Дама 200, Король 400, Туз 800 очков.
+// Очки ранга (rk.p) копятся за выигранные банки: чистый выигрыш в больших блайндах ÷ 4, с людьми ×1, против одних ботов ×0,2 («с людьми»: в раздаче
+// есть хотя бы ещё один человек, вложивший фишки), и × множитель зала (RK_HALL: Подвал 1 … Высшая лига 4); так же множится место в Sit & Go.
+// За проигрыш очки не снимаются: вниз давит только остывание.
+// 20 ступеней: 4 карты × 5 делений; на деление нужно Валет 60, Дама 150, Король 300, Туз 600 очков (7 декабря: ступени легче, решение владельца).
 // Остывание: после 7 дней без игры (раздача с банком за столом, где ранг считается) минус одна ступень каждые 3 дня, до Валета I.
 // Множитель бонуса дня по карте: Валет ×1,0, Дама ×1,1, Король ×1,2, Туз ×1,3.
 (function (root) {
-    const CARDS = ['J', 'Q', 'K', 'A'], STEP_PTS = [100, 200, 400, 800], DIVS = 5, STEPS = CARDS.length * DIVS;
-    const BOT_K = 0.2, POT_DIV = 10, IDLE_DAYS = 7, DROP_DAYS = 3, DAY = 864e5;
-    const PLACE_PTS = {1: 30, 2: 15}, DUEL_WIN = 20, BONUS_MULT = [1, 1.1, 1.2, 1.3];
+    const CARDS = ['J', 'Q', 'K', 'A'], STEP_PTS = [60, 150, 300, 600], DIVS = 5, STEPS = CARDS.length * DIVS;
+    const BOT_K = 0.2, POT_DIV = 4, RK_HALL = [1, 1.5, 2, 3, 4], IDLE_DAYS = 7, DROP_DAYS = 3, DAY = 864e5;
+    const PLACE_PTS = {1: 40, 2: 20}, DUEL_WIN = 25, BONUS_MULT = [1, 1.1, 1.2, 1.3];
     const START = [0]; for (let k = 0; k < STEPS; k++) START.push(START[k] + STEP_PTS[Math.floor(k / DIVS)]);      // START[k] — очки начала ступени k
     const MAX = START[STEPS - 1];      // Туз V: дальше очки копятся, ступень та же
     const r1 = x => Math.round(x * 10) / 10;
@@ -4754,9 +4755,10 @@ return {COMBO_NAMES, ACH, ACH_BY_ID, newStats, normStats, normAch, applyHand, ap
         p = Math.max(0, +p || 0); const k = stepOf(p), card = Math.floor(k / DIVS), from = START[k], to = k + 1 < STEPS ? START[k + 1] : 0;
         return {idx: k, card, cardId: CARDS[card], div: k % DIVS + 1, from, to, p: Math.floor(p), pct: to ? Math.min(100, Math.floor((p - from) / (to - from) * 100)) : 100, mult: BONUS_MULT[card]};
     }
-    // очки за выигранный банк: won — сколько игрок забрал из банка (фишки), bb — большой блайнд стола, humans — были ли в раздаче другие люди
-    function potPoints(won, bb, humans) { if (!(won > 0) || !(bb > 0)) return 0; return r1(won / bb / POT_DIV * (humans ? 1 : BOT_K)); }
-    function placePoints(place) { return PLACE_PTS[place | 0] || 0; }
+    const hallK = hall => RK_HALL[hall | 0] || 1;
+    // очки за выигранный банк: won — сколько игрок забрал из банка (фишки, без возврата своей непокрытой ставки), bb — большой блайнд стола, humans — были ли в раздаче другие люди, hall — зал
+    function potPoints(won, bb, humans, hall) { if (!(won > 0) || !(bb > 0)) return 0; return r1(won / bb / POT_DIV * (humans ? 1 : BOT_K) * hallK(hall)); }
+    function placePoints(place, hall) { return r1((PLACE_PTS[place | 0] || 0) * hallK(hall)); }
     function add(rk, pts, now) { rk.p = r1(rk.p + Math.max(0, pts)); rk.best = Math.max(rk.best, rk.p); rk.last = now; rk.dec = 0; return rk; }
     // игра за столом, где ранг считается: остывание останавливается, даже если очков не прибавилось
     function touch(rk, now) { rk.last = now; rk.dec = 0; return rk; }
@@ -4770,7 +4772,7 @@ return {COMBO_NAMES, ACH, ACH_BY_ID, newStats, normStats, normAch, applyHand, ap
         rk.dec = due; return done;
     }
     function bonusMult(p) { return BONUS_MULT[info(p).card]; }
-    const api = {CARDS, STEP_PTS, DIVS, STEPS, START, MAX, BOT_K, IDLE_DAYS, DROP_DAYS, PLACE_PTS, DUEL_WIN, BONUS_MULT, norm, info, stepOf, potPoints, placePoints, add, touch, decay, bonusMult};
+    const api = {CARDS, STEP_PTS, DIVS, STEPS, START, MAX, BOT_K, RK_HALL, IDLE_DAYS, DROP_DAYS, PLACE_PTS, DUEL_WIN, BONUS_MULT, norm, info, stepOf, potPoints, placePoints, add, touch, decay, bonusMult};
     if (typeof module === 'object' && module.exports) module.exports = api; else root.PokerRank = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);
 
@@ -4781,7 +4783,7 @@ const E = PokerEngine;
 const {BOT_CHARACTERS, TURN_SECONDS, bestHand} = E;
 const SERVER_URL = 'wss://pokertest-server.onrender.com';              // подставляется при сборке; ?server=wss://... переопределяет
 let BOT_LINK = 'https://t.me/bratishkapoker_bot';      // имя бота присылает сервер в hello (переменная BOT_USERNAME на Render), это запасное
-const APP_VERSION = '1.1.4';                       // должна совпадать с v в меню; build.py кладёт её в version.json
+const APP_VERSION = '1.1.5';                       // должна совпадать с v в меню; build.py кладёт её в version.json
 const tg = (typeof window !== 'undefined' && window.Telegram && window.Telegram.WebApp) || null;
 const SUIT_CLASS = E.SUIT_CLASS;
 const SEAT_COLORS = ['#d64535', '#4a90c8', '#e8821a', '#a89a80', '#4fb060', '#ffe27a'];
@@ -7187,12 +7189,12 @@ function startSolo(lesson) {      // lesson: учебная раздача (clie
 }
 
 // ───────── выход ─────────
-function closeModal() { const m = document.querySelector('.modal:not(.confirm)'); if (m && m.remove) m.remove(); }      // окно подтверждения выхода не закрываем обновлениями стола
+function closeModal() { const m = document.querySelector('.modal:not(.confirm):not(.info):not(.onb)'); if (m && m.remove) m.remove(); }      // каждый снимок стола закрывает только итоговые окна игры: подтверждение выхода, пояснения («?» в статистике) и вопрос обучения остаются
 function resetToMenu(silent) {
     goDismissed = false; stopTick(); preAct = null;
     if (net) { try { net.send({t: 'leave'}); } catch (e) {} const n = net; setTimeout(() => n.close(), 150); }
     net = null; mode = null; S = null; currentRoom = ''; watching = false; rejoining = false; if (!silent) store(ROOM_KEY, ''); histView = []; hideHud(); syncClosing(); firstSnap = true; lastTurnKey = '';
-    closeModal(); { const cf = document.querySelector('.modal.confirm'); if (cf) cf.remove(); } closeSheets(); hideConn();
+    closeModal(); document.querySelectorAll('.modal.confirm, .modal.info').forEach(el => el.remove()); closeSheets(); hideConn();
     $('actions').classList.remove('visible');
     showScreen('menu');
     initMenu();
@@ -7440,24 +7442,10 @@ document.addEventListener('pointercancel', swipeEnd, {passive: true});
 // ───────── аватар (v0.99): голова из магазина (фото из Telegram в игре не показываем). Старые 'av:имя' показываются головой бота. ─────────
 const AV_KEYS = ['human', 'fish', 'rock', 'tag', 'lag', 'pro', 'maniac', 'neutral'];
 function avKey(photo) { const m = /^av:(\w+)$/.exec(photo || ''); return m && AV_KEYS.indexOf(m[1]) >= 0 ? m[1] : ''; }
-// фото из Telegram: если адрес не загружается, показываем голову
-const badPhotos = {}, probedPhotos = {};
-function probePhoto(url) {
-    if (probedPhotos[url] || typeof Image === 'undefined') return;
-    probedPhotos[url] = 1;
-    const im = new Image();
-    im.onerror = () => { badPhotos[url] = 1; try { if (typeof renderMenuAll === 'function') renderMenuAll(); if (S && $('game').style.display === 'block') render(); } catch (e) {} };
-    im.src = url;
-}
-function photoIsReal(photo) { return !!photo && !avKey(photo) && !badPhotos[photo]; }       // .svg тоже бывает настоящим фото (Telegram отдаёт photo_url в .jpeg или .svg), поэтому отсекаем только то, что не загрузилось
-function photoAvatar(photo, cls) {
-    if (photo && photoIsReal(photo)) { probePhoto(photo); return `<div class="avatar ${cls || ''}" style="background-image:url('${safeUrl(photo)}')"></div>`; }
-    return headHtml({photo: photo}, cls);
-}
+// фото из Telegram не показываем нигде (в том числе старые сохранённые адреса в топе и списке друзей): только головы из магазина
+function photoAvatar(photo, cls) { return headHtml({photo: photo}, cls); }
 function myAvatarHtml(cls) { return myHeadHtml(cls); }      // v0.99: только голова из магазина (фото из Telegram убрано)
-function isHeadAv(p) { return !(p && p.photo && photoIsReal(p.photo)); }
 function avatarHtml(p) {
-    if (!p.bot && p.photo && photoIsReal(p.photo)) return photoAvatar(p.photo);
     return headHtml(p);
 }
 
@@ -7503,7 +7491,7 @@ function seatHtml(p, i) {
     const eq = eqv === null ? '' : `<div class="eq-tag ${eqv >= 60 ? 'hi' : (eqv <= 30 ? 'lo' : '')}">${eqv}%</div>`;
     const zz = (!p.bot && p.afk) ? '<span class="zz">☕</span>' : ((!p.bot && !p.connected) ? '<span class="zz">💤</span>' : '');
     return `
-        <div role="button" tabindex="0" class="av-wrap${isHeadAv(p) ? ' hd' : ''}" onclick="seatProfile(${i})">${avatarHtml(p, i)}<i class="ring"></i><i class="tmr"></i>${giftOnHtml(p)}<div class="mk-row">${marks.join('')}</div>${posW ? `<div class="pos-tag">${posW}</div>` : ''}${out ? '<div class="sticker st-fold">ВЫЛЕТ</div>' : stickerFor(p)}</div>
+        <div role="button" tabindex="0" class="av-wrap hd" onclick="seatProfile(${i})">${avatarHtml(p, i)}<i class="ring"></i><i class="tmr"></i>${giftOnHtml(p)}<div class="mk-row">${marks.join('')}</div>${posW ? `<div class="pos-tag">${posW}</div>` : ''}${out ? '<div class="sticker st-fold">ВЫЛЕТ</div>' : stickerFor(p)}</div>
         <div class="hand${p.hand.length > 2 ? ' h4' : ''}">${hand}</div>
         <div class="plate">${win}<b class="nm" style="font-weight:normal">${esc(p.name)}${zz}</b><span role="button" tabindex="0" class="stk" onclick="toggleStackBB()">${fmtAmt(p.chips)}</span></div>
         ${combo}${eq}`;
@@ -7669,7 +7657,7 @@ function renderMini(m) {
     const tt = p.title ? esc(titleLang() === 'en' ? p.title.en : p.title.ru) : '';
     const act = rel === 'self' || rel === 'friend' ? '' : rel === 'sent' ? `<div class="mp-sub">${t('mini.sent')}</div>` : rel === 'incoming'
         ? `<button class="mp-btn" onclick="frAction('accept',${p.pid});closeMini()">${t('mini.accept')}</button>` : `<button class="mp-btn" onclick="frAction('add',${p.pid});closeMini()">${t('mini.add')}</button>`;
-    showMini(`<div class="mp-top"><div class="mp-av${isHeadAv(p) ? ' hd' : ''}">${avatarHtml(p)}</div><div class="mp-in"><div class="mp-nm">${esc(p.name || t('mini.player'))}</div>${tt ? `<div class="mp-ti">${tt}</div>` : ''}<div class="mp-ln">${t('mini.lvl', {n: lv.level})} · ${esc(rankOfP(p.rp).title)}${p.on ? ' · ' + t('mini.on') : ''}</div></div></div>
+    showMini(`<div class="mp-top"><div class="mp-av hd">${avatarHtml(p)}</div><div class="mp-in"><div class="mp-nm">${esc(p.name || t('mini.player'))}</div>${tt ? `<div class="mp-ti">${tt}</div>` : ''}<div class="mp-ln">${t('mini.lvl', {n: lv.level})} · ${esc(rankOfP(p.rp).title)}${p.on ? ' · ' + t('mini.on') : ''}</div></div></div>
         ${p.priv ? `<div class="mp-sub">${esc(t('pl.hidden'))}</div>` : `<div class="mp-sts">${st(p.hands, t('mini.hands'))}${st(p.winPct + '%', t('mini.win'))}${st(fmtN(p.bestPot), t('mini.pot'))}</div>`}${miniSeat >= 0 ? giftBtnHtml(miniSeat) : ''}${act}${rel !== 'self' && miniSeat >= 0 ? `<button class="mp-btn quiet" onclick="toggleMute(${miniSeat})">${t(isMutedSeat(miniSeat) ? 'mute.off' : 'mute.on')}</button>` : ''}<button class="mp-more" onclick="closeMini();viewPlayer(${p.pid})">${t('mini.more')}</button>`);
 }
 // тап по аватарке за столом: профиль игрока
@@ -7788,7 +7776,8 @@ function shareStreet(v, hole, board) {
 // вызывается из render(): повод в этой раздаче — показать кнопку один раз
 function shareFx() {
     const b = $('shareBtn');
-    if (!S || S.me < 0 || !(S.handOver || S.phase === 'showdown')) { if (b && shareData && S && S.hand !== shareData.hand) hideShareBtn(); return; }
+    if (!S || S.me < 0 || !S.handOver) {      // только после выплаты: на фазе «раскрытие карт» победителя ещё нет, и выигрыш читался как бэдбит
+        if (b && shareData && S && S.hand !== shareData.hand) hideShareBtn(); return; }
     const me = myPlayer(), key = (S.gid || '') + ':' + S.hand;
     if (!me || shareSeen === key || (typeof lessonOn !== 'undefined' && lessonOn)) return;
     shareSeen = key;
@@ -8457,7 +8446,7 @@ function renderGearSheet() {
 
 // ═════ Часть клиента: кристаллы, бустеры опыта, колесо удачи, обмен, награды за уровни, покупка кристаллов за Stars (v0.99). Склеивается после shop.js (см. build.py). ═════
 // Всё считает сервер (server/goods.js); здесь только показ и запросы. Оплата: Telegram.WebApp.openInvoice, зачисление приходит от сервера (клиенту не верим).
-let goods = null, wheelBusy = false, wheelAngle = 0;
+let goods = null, wheelBusy = false, wheelHold = false, wheelAngle = 0;
 const CR = '◆';          // в тексте уведомлений; в разметке значок CRI
 const CRI = '<i class="gi s-gico-cr"></i>', BSI = '<i class="gi s-gico-boost"></i>', STI = '<i class="gi s-gico-star"></i>';
 function crHtml(n) { return `<span class="cr-v">${CRI}${fmtN(n)}</span>`; }
@@ -8570,24 +8559,39 @@ function renderWheel() {
     // уже нарисованное колесо не пересоздаём, чтобы не сбить вращение
     if (!$('whDisc')) setHtml('wheelBody', `${help}<div class="wh-wrap"><div class="wh-ptr"></div><div class="wh-disc" id="whDisc" style="background:conic-gradient(${conic});transform:rotate(${wheelAngle}deg)">${labels}<i class="wh-hub"></i></div><i class="wh-rim"></i></div><div id="whCtl"></div>`);
     setHtml('whCtl', btn);
+    if (!wheelBusy && !wheelHold) document.querySelectorAll('#whDisc .wh-lb span').forEach((el, i) => { if (W[i]) el.innerHTML = sectorLabel(W[i]); });      // числа секторов зависят от цены следующего спина; во время вращения и сразу после остановки не меняем, иначе приз не совпадёт с числом под указателем
 }
 function wheelOdds() {
     if (!goods) return;
     infoPop(t('wh.odds'), `<div class="wh-odds">${goods.wheel.map(s => `<div class="sr"><span>${sectorName(s)}</span><b>${s.p}%</b></div>`).join('')}</div><div class="sh-note">${t('wh.rules')}</div>`);
 }
-function spinWheel() { if (wheelBusy) return; wheelBusy = true; psend({t: 'spin'}); haptic('medium'); }
+function spinWheel() { if (wheelBusy) return; wheelHold = false; renderWheel(); wheelBusy = true;      // числа секторов под этот спин обновляем сразу, не дожидаясь паузы после прошлого
+    psend({t: 'spin'}); haptic('medium'); }
 function wheelSpin(m) {
     const d = $('whDisc'), n = goods.wheel.length, step = 360 / n;
     const target = 360 - (m.sector + .5) * step + (Math.random() - .5) * step * .6;      // указатель сверху: нужный сектор под ним
     wheelAngle = wheelAngle - (wheelAngle % 360) + 360 * 6 + target;
     if (d) { d.style.transition = 'transform 4.2s cubic-bezier(.12,.7,.15,1)'; d.style.transform = `rotate(${wheelAngle}deg)`; }
-    sound('deal');
+    wheelTicks(d, step);
     setTimeout(() => {
-        wheelBusy = false;
+        wheelBusy = false; wheelHold = true; setTimeout(() => { wheelHold = false; renderWheel(); }, 2500);      // числа секторов обновятся под следующий спин чуть позже
         const p = m.prize, txt = p.k === 'chips' || p.k === 'jackpot' ? t('wh.won', {n: fmtN(p.n)}) : p.k === 'cr' ? t('wh.gotCr', {n: p.n}) : p.k === 'boost' ? t('wh.gotBoost') : p.k === 'spin' ? t('wh.gotSpin') : p.k === 'item' ? t('wh.gotItem', {name: itemName(p.id)}) : t('wh.gotNothing');
         note(txt, p.k === 'empty' ? 'info' : 'gold'); if (p.k !== 'empty') { sound(p.k === 'jackpot' ? 'victory' : 'bonus'); haptic('success'); }
         renderWheel();
     }, d ? 4300 : 0);
+}
+// щелчки: каждый раз, когда под указателем проходит граница сектора (звук и вибрация), не чаще раза в 55 мс
+function wheelTicks(d, step) {
+    if (!d) return;
+    const sec = () => { const m = /matrix\(([^,]+),([^,]+)/.exec(getComputedStyle(d).transform || ''); if (!m) return 0; const a = Math.atan2(+m[2], +m[1]) * 180 / Math.PI; return Math.floor((((360 - a) % 360) + 360) % 360 / step); };
+    let last = sec(), at = 0;
+    const end = Date.now() + 4300;
+    const loop = () => {
+        const c = sec(), now = Date.now();
+        if (c !== last) { last = c; if (now - at > 55) { at = now; sound('tick'); haptic('select'); } }
+        if (now < end) requestAnimationFrame(loop);
+    };
+    requestAnimationFrame(loop);
 }
 function wheelCardHtml() {
     const sp = goods && goods.spin;
@@ -9107,6 +9111,20 @@ function renderHood() {
 
 // ═════ Часть клиента: «Что нового» — список обновлений для игроков (самое новое сверху). Дополнять при каждой версии; у каждой записи сразу и русский, и английский (поле en). ═════
 const CHANGELOG = [
+    {v: '1.1.5', date: '8 декабря', title: 'Колесо, ранги, правки', items: [
+        'Ранги растут быстрее: ступени стали заметно короче, а очки за выигранный банк зависят от зала: чем крупнее блайнды, тем больше очков (Клуб ×1,5, VIP ×2, Элита ×3, Высшая лига ×4).',
+        'Колесо удачи: на секторах теперь написано то, что вы реально получите (на платных спинах суммы выше). Вращение щёлкает, как настоящее колесо.',
+        'Исправление ошибок: карточка «Бэдбит» больше не появляется после выигранной раздачи.',
+        'Исправление ошибок: пояснения «?» в статистике и вопросы больше не закрываются, пока ходят соперники.',
+        'Фото из Telegram больше не показываются в топе и списке друзей: везде только головы.'
+    ],
+        en: {date: 'Dec 8', title: 'Wheel, ranks, fixes', items: [
+            'Ranks climb faster: steps are much shorter, and rank points for a won pot now depend on the hall: bigger blinds, more points (Club x1.5, VIP x2, Elite x3, Top league x4).',
+            'Wheel of fortune: the sectors now show what you will really get (paid spins pay more). The spin clicks like a real wheel.',
+            'Bug fix: the Bad Beat card no longer shows up after a hand you won.',
+            'Bug fix: the "?" explanations in stats and prompts no longer close while opponents are acting.',
+            'Telegram photos are no longer shown in the top list and friends: heads everywhere.'
+        ]}},
     {v: '1.1.4', date: '7 декабря', title: 'Школа: правки', items: [
         'Школа покера: если сделать не тот ход в учебной раздаче, урок больше не ломается, а подсказывает верный ход.',
         'Исправление ошибок: режим недели меняется строго по Москве, у всех одновременно.'
@@ -9162,24 +9180,6 @@ const CHANGELOG = [
             'Play on a computer or tablet: a wide screen no longer stretches the table.',
             'New stats in the profile: aggression, c-bet, 3-bet and blind steals.',
             'Interface improvements and bug fixes.'
-        ]}},
-    {v: '1.0.1', date: '27 ноября', title: 'Стол с друзьями бесплатно', items: [
-        'Стол с друзьями теперь бесплатный: создавайте и начинайте игру без платы за старт.',
-        'Исправление ошибок.'
-    ],
-        en: {date: 'Nov 27', title: 'Free tables with friends', items: [
-            'Tables with friends are now free: create one and start playing with no start fee.',
-            'Bug fixes.'
-        ]}},
-    {v: '1.0.0', date: '27 ноября', title: 'Школа покера и крупье', items: [
-        'Школа покера: 10 коротких уроков с вопросами и +100 фишек за каждый. Новичкам — учебная раздача с подсказками и +500 за первую победу.',
-        'Крупье за столом: рука раздаёт карты из колоды и показывает, чей сейчас ход.',
-        'Улучшение интерфейса: ставки на столах на 6 и 9 мест ровнее и ближе к игрокам, «Скрыть статистику» теперь в профиле.'
-    ],
-        en: {date: 'Nov 27', title: 'Poker school and the dealer', items: [
-            'Poker school: 10 short lessons with questions and +100 chips each. Newcomers get a practice hand with hints and +500 for the first win.',
-            'A dealer at the table: a hand deals the cards from the deck and points at whose turn it is.',
-            'Interface improvements: bets at 6- and 9-seat tables are neater and closer to their players, "Hide my stats" is now in the profile.'
         ]}},
 ];
 // красная точка на кнопке «Настройки», пока не заглянули в «Что нового» после обновления (новичку не показываем)
@@ -9758,7 +9758,7 @@ function renderPlayerSheet() {
         : rel === 'incoming' ? `<button class="btn btn-start wide" onclick="frAction('accept',${p.pid});closeSheets()">ПРИНЯТЬ ЗАЯВКУ</button>`
         : `<button class="btn btn-start wide" onclick="frAction('add',${p.pid});closeSheets()">ДОБАВИТЬ В ДРУЗЬЯ</button>`;
     setHtml('plBody', `
-        <div class="pf2-top"><div class="pf2-av">${`<div class="av-wrap big${isHeadAv(p) ? ' hd' : ''}">${avatarHtml(p)}<i class="ring"></i></div>`}</div>
+        <div class="pf2-top"><div class="pf2-av">${`<div class="av-wrap big hd">${avatarHtml(p)}<i class="ring"></i></div>`}</div>
             <div class="pf2-in"><div class="pf2-nm">${esc(p.name || 'Игрок')}</div>${p.title ? `<div class="pf2-ti">${esc(titleLang() === 'en' ? p.title.en : p.title.ru)}</div>` : ''}${ribbonFor(rk, 'pf2-rb')}<div class="pf2-ln"><i class="pf2-li s-icons2-cup"></i><b>${esc(t('rk.pts', {n: fmtN(Math.floor(p.rp || 0))}))}</b></div><div class="pf2-ln"><span>ID #${p.pid} · уровень ${lv.level}${p.on ? ' · в сети' : ''}</span></div></div></div>
         <div class="pf2-h">Достижения <small>${p.achN} из ${PG.ACH.length}</small></div><div class="acs">${acs}</div>
         <div class="pf2-h">Статистика</div>
